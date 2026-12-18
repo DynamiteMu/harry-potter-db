@@ -1,7 +1,7 @@
 {
   "name": "魔法界大名鑑 — Wizarding World Complete Archives",
   "short_name": "魔法界大名鑑",
-  "description": "ハリー・ポッター魔法界のキャラクター633名・魔法118種・建物88件・アイテム95種を収録した図鑑＆クイズWebアプリ",
+  "description": "ハリー・ポッター魔法界のキャラクター633名・魔法119種・建物88件・アイテム95種を収録した図鑑＆クイズWebアプリ",
   "start_url": "./harry-potter-db.html",
   "display": "standalone",
   "background_color": "#0C0A08",
