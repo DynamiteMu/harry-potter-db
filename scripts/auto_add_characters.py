@@ -379,10 +379,10 @@ def build_gemini_prompt(candidate: dict[str, Any], next_id: int) -> str:
 【絶対遵守の考証・品質ルール】
 1. 嘘・推測・捏造は一切禁止。確認できない項目（`birthday`, `patronus`, `wand`, `family`, `actors` 等）は推測で埋めず、必ず `"不明"` または `"作中描写なし"`（未登場の俳優は `"未登場"`）にしてください。
 2. 原作小説（J.K.ローリング著）、映画版、舞台『呪いの子』、『ファンタスティック・ビースト』、『ホグワーツ・レガシー』、HBOドラマ版、Wizarding World公式設定を混同しないでください。映画オリジナルキャラクターの場合は `firstAppearance` や `bookTrivia` に `映画オリジナル` と明記してください。
-3. `episodes` と `personality` は汎用的なテンプレート文（「名脇役」「物語に彩りを添える」など）を絶対に使わず、このキャラクター固有の具体的な出来事・役割・人柄が伝わる自然な日本語で書いてください。
+3. `profile` と `episodes` は汎用的なテンプレート文（「名脇役」「物語に彩りを添える」など）を絶対に使わず、このキャラクター固有の具体的な事実・役割・登場経緯を日本語で書いてください。`personality` も作中の行動・立場から事実ベースで記述し、本当に性格描写が存在しない場合のみ `"作中描写なし"` としてください。
 4. 日本語（漢字・ひらがな・カタカナ）と必要な英語固有名詞のみを使用し、ハングル・キリル文字・デーヴァナーガリー文字・文字化けを絶対に混入させないでください。
 5. 静山社版（松岡佑子訳）および公式日本語表記に極力合わせてください。
-6. 出力は JSON オブジェクト1つのみとし、以下の20キーを **すべて漏れなく** 含めてください：
+6. 出力は JSON オブジェクト1つのみとし、以下の20キーを **すべて漏れなく** 含め、**`null` や空文字 `""` は使わず必ず文字列** にしてください（未登場の俳優は `"未登場"`、不明な項目は `"不明"` または `"作中描写なし"`）：
    `id`, `name`, `fullName`, `englishName`, `affiliation`, `gender`, `species`, `blood`, `status`, `birthday`, `patronus`, `wand`, `family`, `personality`, `episodes`, `profile`, `bookTrivia`, `actors`, `movieTrivia`, `firstAppearance`
    - `id` は整数 `{next_id}` をそのまま設定してください。
    - `gender` は `"男"`, `"女"`, `"不明"` のいずれかにしてください。
@@ -479,6 +479,34 @@ def generate_character_with_gemini(
 # ---------------------------------------------------------------------------
 # 厳格バリデーション
 # ---------------------------------------------------------------------------
+def sanitize_character_defaults(char_obj: dict[str, Any]) -> dict[str, Any]:
+    """モデルが null や空文字を返した任意メタ項目のみ、推測せず公式フォールバック文字列に正規化する。"""
+    fallbacks = {
+        "affiliation": "不明",
+        "gender": "不明",
+        "species": "不明",
+        "blood": "不明",
+        "status": "不明",
+        "birthday": "不明",
+        "patronus": "作中描写なし",
+        "wand": "作中描写なし",
+        "family": "不明",
+        "personality": "作中描写なし",
+        "actors": "未登場",
+        "bookTrivia": "作中での詳細な補足描写なし。",
+        "movieTrivia": "映画版での特筆すべき描写・登場なし。",
+    }
+    for key, default_val in fallbacks.items():
+        if key in char_obj:
+            val = char_obj[key]
+            if val is None or (isinstance(val, str) and not val.strip()):
+                char_obj[key] = default_val
+            elif isinstance(val, list):
+                joined = "、".join(str(x).strip() for x in val if str(x).strip())
+                char_obj[key] = joined if joined else default_val
+    return char_obj
+
+
 def validate_character(
     char_obj: dict[str, Any],
     existing_ids: set[int],
@@ -494,7 +522,7 @@ def validate_character(
 
     extra = [k for k in char_obj.keys() if k not in REQUIRED_KEYS]
     if extra:
-        # 想定外の余分キーは削除対象だが厳密チェックとして弾く
+        # 想定外の余分キーは厳密チェックとして弾く
         errors.append(f"想定外のキーが含まれています: {extra}")
 
     if missing:
@@ -526,14 +554,18 @@ def validate_character(
         if norm and norm in existing_names:
             errors.append(f"フィールド `{key}` ({char_obj.get(key)}) が既存キャラクターと重複しています。")
 
-    # 5. 品質・テンプレート文チェック
-    for key in ("profile", "episodes", "personality"):
+    # 5. 品質・テンプレート文チェック（profile/episodes は具体記述を必須とし、personality は捏造防止のため「作中描写なし」を許容）
+    for key in ("profile", "episodes"):
         val = str(char_obj.get(key, ""))
         if len(val.strip()) < 15:
             errors.append(f"フィールド `{key}` が短すぎます（{len(val.strip())}文字）。")
         for phrase in TEMPLATE_PHRASES:
             if phrase in val:
                 errors.append(f"フィールド `{key}` に汎用テンプレート文言 `{phrase}` が含まれています。")
+
+    pers = str(char_obj.get("personality", "")).strip()
+    if pers != "作中描写なし" and len(pers) < 10:
+        errors.append(f"フィールド `personality` が短すぎます（{len(pers)}文字）。")
 
     return errors
 
@@ -686,10 +718,11 @@ def main() -> int:
         ]
         print(f"[DRY-RUN] オフラインサンプル候補を使用: {len(candidates)}件")
     else:
-        print(f"[INFO] PotterDB API から未登録候補を取得中（上限 {max_add} 名）...")
-        candidates = fetch_unregistered_candidates(existing_names, max_candidates=max_add)
+        pool_size = max_add * 3
+        print(f"[INFO] PotterDB API から未登録候補を取得中（目標追加 {max_add} 名 / 候補プール最大 {pool_size} 名）...")
+        candidates = fetch_unregistered_candidates(existing_names, max_candidates=pool_size)
         print(f"[INFO] 抽出された未登録候補: {len(candidates)}件")
-        for c in candidates:
+        for c in candidates[:max_add * 2]:
             print(f"  - {c['englishName']} (richness={c['richness']}, wiki={c['wiki']})")
 
     if not candidates:
@@ -762,6 +795,7 @@ def main() -> int:
             print(f"[WARN] {en_name} の生成に失敗したためスキップします: {exc}", file=sys.stderr)
             continue
 
+        char_obj = sanitize_character_defaults(char_obj)
         errs = validate_character(char_obj, existing_ids, existing_names)
         if errs:
             print(f"[WARN] {en_name} はバリデーション不合格のためスキップします: {errs}", file=sys.stderr)
