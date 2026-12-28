@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -421,16 +422,32 @@ def generate_character_with_gemini(
     client = genai.Client(api_key=api_key)
     prompt = build_gemini_prompt(candidate, next_id)
 
-    config = types.GenerateContentConfig(
+    config_with_search = types.GenerateContentConfig(
         temperature=0.2,
         tools=[types.Tool(google_search=types.GoogleSearch())],
     )
-
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=config,
+    config_plain = types.GenerateContentConfig(
+        temperature=0.2,
     )
+
+    try:
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=config_with_search,
+        )
+    except Exception as exc:
+        err_msg = str(exc)
+        if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "grounding" in err_msg.lower():
+            print(f"[INFO] Google検索グラウンディング付き呼び出しがクォータ制限のため、通常生成へフォールバックします ({model_name}) ...")
+            time.sleep(3)
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config_plain,
+            )
+        else:
+            raise
 
     raw_text = response.text or ""
     if not raw_text.strip():
@@ -759,6 +776,7 @@ def main() -> int:
         added_records.append((char_obj, sources))
         print(f"[OK] 追加確定: No.{char_obj['id']} {char_obj['name']} ({char_obj['englishName']}) / 出典 {len(sources)}件")
         next_id += 1
+        time.sleep(5)
 
     if not added_records:
         if api_error_count == len(candidates):
