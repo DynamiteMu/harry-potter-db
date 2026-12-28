@@ -1,0 +1,92 @@
+name: Auto Add Wizarding World Characters
+
+on:
+  schedule:
+    # 毎週月曜 09:00 JST (UTC 00:00)
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+    inputs:
+      max_add_count:
+        description: '1回の実行で追加する最大キャラクター数（推奨: 3〜5）'
+        required: false
+        default: '3'
+        type: string
+      dry_run:
+        description: 'ドライラン（API呼び出し・HTML更新・PR作成を行わず検証のみ実行）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-add-characters
+  cancel-in-progress: false
+
+jobs:
+  auto-add-characters:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'scripts/requirements.txt'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r scripts/requirements.txt
+
+      - name: Run character auto-addition script
+        id: run_script
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MAX_ADD_COUNT: ${{ inputs.max_add_count || '3' }}
+          GEMINI_MODEL: 'gemini-2.5-flash'
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/auto_add_characters.py --dry-run --summary /tmp/added_summary.md
+          else
+            python scripts/auto_add_characters.py --summary /tmp/added_summary.md
+          fi
+
+      - name: Check for HTML diff and load PR summary
+        id: check_diff
+        run: |
+          if git diff --quiet harry-potter-db.html; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "差分がないため、PR作成をスキップします。"
+          else
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            {
+              echo 'pr_body<<EOF_PR_BODY'
+              if [ -f /tmp/added_summary.md ]; then
+                cat /tmp/added_summary.md
+              else
+                echo "未登録の魔法界キャラクターを自動追加しました。差分をご確認ください。"
+              fi
+              echo 'EOF_PR_BODY'
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create Pull Request
+        if: steps.check_diff.outputs.has_changes == 'true' && inputs.dry_run != true
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          base: main
+          branch: auto/add-characters
+          delete-branch: true
+          commit-message: 'feat(db): 未登録の魔法界キャラクターを自動追加'
+          title: '🪄 未登録キャラクターの自動追加（定期更新）'
+          body: ${{ steps.check_diff.outputs.pr_body }}
+          labels: |
+            automated
+            character-db
