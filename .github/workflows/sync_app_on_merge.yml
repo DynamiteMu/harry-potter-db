@@ -1,0 +1,43 @@
+name: Sync harry-potter-db-app.html after Merge
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'harry-potter-db.html'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-app-html
+  cancel-in-progress: false
+
+jobs:
+  sync-app:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sync databases to harry-potter-db-app.html and manifest.json
+        run: python scripts/sync_app_html.py
+
+      - name: Commit and push synced files if changed
+        run: |
+          if git diff --quiet harry-potter-db-app.html manifest.json; then
+            echo "すでに同期済みのためコミット不要です。"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add harry-potter-db-app.html manifest.json
+          git commit -m "chore(sync): harry-potter-db.htmlの更新をharry-potter-db-app.htmlとmanifest.jsonへ自動同期 [skip ci]"
+          git push origin main
