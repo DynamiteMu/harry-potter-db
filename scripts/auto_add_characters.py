@@ -44,7 +44,7 @@ DEFAULT_HTML_PATH = REPO_ROOT / "harry-potter-db.html"
 DEFAULT_SUMMARY_PATH = REPO_ROOT / "added_summary.md"
 
 POTTERDB_API_URL = "https://api.potterdb.com/v1/characters"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 REQUIRED_KEYS: tuple[str, ...] = (
     "id",
@@ -111,18 +111,37 @@ STORAGE_KEY_RE = re.compile(r"(const\s+STORAGE_KEY_DATA\s*=\s*['\"])([^'\"]+)(['
 # 文字列正規化・重複チェック
 # ---------------------------------------------------------------------------
 def normalize_name(text: str) -> str:
-    """比較用に名前を正規化する（大小文字・敬称・括弧内注記・記号を吸収）。"""
+    """比較用に名前を正規化する（大小文字・敬称・括弧内注記・引用符付きあだ名・記号を吸収）。"""
     if not text:
         return ""
     s = unicodedata.normalize("NFKC", str(text)).strip().lower()
-    # 括弧内の別表記や旧姓等を除去して主名も比較しやすくする
+    # 括弧内の別表記や旧姓等を除去
     s = re.sub(r"\([^)]*\)", " ", s)
     s = re.sub(r"（[^）]*）", " ", s)
+    # 引用符で囲まれたあだ名（例: Alastor "Mad-Eye" Moody / 'Mad-Eye'）を除去
+    s = re.sub(r"[\"“”][^\"“”]+[\"“”]", " ", s)
+    s = re.sub(r"(?:^|\s)['‘][^'’]+['’](?:\s|$)", " ", s)
     # 英語の敬称を除去
     s = re.sub(r"\b(mr|mrs|ms|miss|madam|madame|professor|prof|sir|lord|lady|dr|st)\.?(\s+|$)", " ", s)
     # 記号・空白を除去
     s = re.sub(r"[\s・･\-_'\".,!?/／：:]+", "", s)
     return s
+
+
+def extract_first_last_norm(english_name: str) -> str:
+    """ミドルネームを含む英語名（例: Harry James Potter）から 姓+名 の正規化キーも生成する。"""
+    if not english_name:
+        return ""
+    s = unicodedata.normalize("NFKC", str(english_name)).strip().lower()
+    s = re.sub(r"\([^)]*\)", " ", s)
+    s = re.sub(r"[\"“”][^\"“”]+[\"“”]", " ", s)
+    s = re.sub(r"(?:^|\s)['‘][^'’]+['’](?:\s|$)", " ", s)
+    s = re.sub(r"\b(mr|mrs|ms|miss|madam|madame|professor|prof|sir|lord|lady|dr|st|jr|sr|junior|senior|i|ii|iii)\.?(\s+|$)", " ", s)
+    tokens = [re.sub(r"[^a-z]", "", tok) for tok in s.split()]
+    tokens = [t for t in tokens if len(t) >= 2]
+    if len(tokens) >= 3:
+        return tokens[0] + tokens[-1]
+    return ""
 
 
 def build_existing_index(characters: list[dict[str, Any]]) -> tuple[int, set[int], set[str]]:
@@ -143,6 +162,10 @@ def build_existing_index(characters: list[dict[str, Any]]) -> tuple[int, set[int
                 norm = normalize_name(raw)
                 if norm:
                     name_set.add(norm)
+                if field == "englishName":
+                    fl = extract_first_last_norm(raw)
+                    if fl:
+                        name_set.add(fl)
                 # 括弧内に別表記がある場合も登録
                 for alias in re.findall(r"[（(](?:別表記[：:]\s*)?([^）)]+)[）)]", raw):
                     anorm = normalize_name(alias)
@@ -704,6 +727,7 @@ def main() -> int:
         print("[ERROR] 環境変数 GEMINI_API_KEY が設定されていません。", file=sys.stderr)
         return 1
 
+    api_error_count = 0
     for cand in candidates:
         if len(added_records) >= max_add:
             break
@@ -717,6 +741,7 @@ def main() -> int:
                 model_name=args.model,
             )
         except Exception as exc:
+            api_error_count += 1
             print(f"[WARN] {en_name} の生成に失敗したためスキップします: {exc}", file=sys.stderr)
             continue
 
@@ -736,6 +761,9 @@ def main() -> int:
         next_id += 1
 
     if not added_records:
+        if api_error_count == len(candidates):
+            print("[ERROR] すべての候補で Gemini API 呼び出しが失敗しました。APIキーやモデル名を確認してください。", file=sys.stderr)
+            return 1
         print("[INFO] バリデーションを通過した追加キャラクターが0件のため、ファイルを変更せず正常終了します。")
         return 0
 
